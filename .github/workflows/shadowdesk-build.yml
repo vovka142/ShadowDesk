@@ -1,0 +1,102 @@
+name: ShadowDesk 2.2.3 — Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'uploads/**'
+      - '.github/workflows/shadowdesk-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate and extract source archive
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem uploads -Filter '*.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Source ZIP not found in uploads/' }
+          $source = Join-Path $env:RUNNER_TEMP 'shadowdesk-source'
+          New-Item -ItemType Directory -Force -Path $source | Out-Null
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $source -Force
+          "SOURCE_DIR=$source" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem $source -Force -Recurse | Select-Object -First 200 FullName,Length | Format-Table -AutoSize
+
+      - name: Detect project and build
+        shell: pwsh
+        run: |
+          $root = $env:SOURCE_DIR
+          $project = Get-ChildItem $root -Recurse -File |
+            Where-Object { $_.Name -in @('*.sln','*.csproj','package.json','pyproject.toml','requirements.txt','Cargo.toml','go.mod') } |
+            Select-Object -First 1
+          if (-not $project) {
+            Write-Host 'No recognized build manifest found. Archive inspection completed; see artifact.'
+            exit 0
+          }
+
+          switch ($project.Extension.ToLowerInvariant()) {
+            '.sln' {
+              dotnet --info
+              dotnet restore $project.FullName
+              dotnet build $project.FullName -c Release --no-restore
+            }
+            '.csproj' {
+              dotnet --info
+              dotnet restore $project.FullName
+              dotnet build $project.FullName -c Release --no-restore
+            }
+            '.json' {
+              $pkg = Get-Content $project.FullName -Raw | ConvertFrom-Json
+              if ($pkg.scripts.build) {
+                node --version
+                npm --version
+                Push-Location $project.DirectoryName
+                npm ci
+                npm run build
+                Pop-Location
+              } else {
+                Write-Host 'package.json found but no build script is defined.'
+              }
+            }
+            '.toml' {
+              if ($project.Name -eq 'Cargo.toml') {
+                cargo --version
+                Push-Location $project.DirectoryName
+                cargo build --release
+                Pop-Location
+              } else {
+                python --version
+                Push-Location $project.DirectoryName
+                python -m pip install --upgrade pip
+                python -m pip install .
+                Pop-Location
+              }
+            }
+            '.txt' {
+              if ($project.Name -eq 'requirements.txt') {
+                python --version
+                python -m pip install -r $project.FullName
+              }
+            }
+            '.mod' {
+              go version
+              Push-Location $project.DirectoryName
+              go build ./...
+              Pop-Location
+            }
+          }
+
+      - name: Upload extracted source and build output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shadowdesk-2.2.3-build-inspection
+          path: ${{ runner.temp }}/shadowdesk-source
+          if-no-files-found: warn
+          retention-days: 14
