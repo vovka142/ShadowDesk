@@ -33,7 +33,8 @@ jobs:
         run: |
           $root = $env:SOURCE_DIR
           $project = Get-ChildItem $root -Recurse -File |
-            Where-Object { $_.Name -in @('*.sln','*.csproj','package.json','pyproject.toml','requirements.txt','Cargo.toml','go.mod') } |
+            Where-Object { $_.Extension -in @('.sln','.csproj','.json','.toml','.txt','.mod') } |
+            Where-Object { $_.Name -in @('*.sln','*.csproj','package.json','pyproject.toml','requirements.txt','Cargo.toml','go.mod') -or $_.Extension -in @('.sln','.csproj') } |
             Select-Object -First 1
           if (-not $project) {
             Write-Host 'No recognized build manifest found. Archive inspection completed; see artifact.'
