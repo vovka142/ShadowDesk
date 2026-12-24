@@ -1,4 +1,4 @@
-name: ShadowDesk 2.2.3 — Build
+name: ShadowDesk 2.2.3 — Windows EXE
 
 on:
   workflow_dispatch:
@@ -11,13 +11,13 @@ permissions:
   contents: read
 
 jobs:
-  inspect-and-build:
+  build:
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Locate and extract source archive
+      - name: Extract source archive
         shell: pwsh
         run: |
           $archive = Get-ChildItem uploads -Filter '*.zip' | Select-Object -First 1
@@ -26,78 +26,39 @@ jobs:
           New-Item -ItemType Directory -Force -Path $source | Out-Null
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $source -Force
           "SOURCE_DIR=$source" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Get-ChildItem $source -Force -Recurse | Select-Object -First 200 FullName,Length | Format-Table -AutoSize
+          $buildScript = Get-ChildItem $source -Filter 'build.cmd' -Recurse -File | Select-Object -First 1
+          if (-not $buildScript) { throw 'build.cmd not found in source archive' }
+          "BUILD_DIR=$($buildScript.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Detect project and build
+      - name: Build and run project self-tests
         shell: pwsh
         run: |
-          $root = $env:SOURCE_DIR
-          $project = Get-ChildItem $root -Recurse -File |
-            Where-Object { $_.Extension -in @('.sln','.csproj','.json','.toml','.txt','.mod') } |
-            Where-Object { $_.Name -in @('*.sln','*.csproj','package.json','pyproject.toml','requirements.txt','Cargo.toml','go.mod') -or $_.Extension -in @('.sln','.csproj') } |
-            Select-Object -First 1
-          if (-not $project) {
-            Write-Host 'No recognized build manifest found. Archive inspection completed; see artifact.'
-            exit 0
-          }
+          Set-Location $env:BUILD_DIR
+          cmd.exe /d /c build.cmd
+          if ($LASTEXITCODE -ne 0) { throw "build.cmd failed with exit code $LASTEXITCODE" }
+          $exe = Join-Path $env:BUILD_DIR 'ShadowDesk.exe'
+          if (-not (Test-Path $exe)) { throw 'Build finished without producing ShadowDesk.exe' }
+          Get-Item $exe | Format-List FullName,Length,LastWriteTime
 
-          switch ($project.Extension.ToLowerInvariant()) {
-            '.sln' {
-              dotnet --info
-              dotnet restore $project.FullName
-              dotnet build $project.FullName -c Release --no-restore
-            }
-            '.csproj' {
-              dotnet --info
-              dotnet restore $project.FullName
-              dotnet build $project.FullName -c Release --no-restore
-            }
-            '.json' {
-              $pkg = Get-Content $project.FullName -Raw | ConvertFrom-Json
-              if ($pkg.scripts.build) {
-                node --version
-                npm --version
-                Push-Location $project.DirectoryName
-                npm ci
-                npm run build
-                Pop-Location
-              } else {
-                Write-Host 'package.json found but no build script is defined.'
-              }
-            }
-            '.toml' {
-              if ($project.Name -eq 'Cargo.toml') {
-                cargo --version
-                Push-Location $project.DirectoryName
-                cargo build --release
-                Pop-Location
-              } else {
-                python --version
-                Push-Location $project.DirectoryName
-                python -m pip install --upgrade pip
-                python -m pip install .
-                Pop-Location
-              }
-            }
-            '.txt' {
-              if ($project.Name -eq 'requirements.txt') {
-                python --version
-                python -m pip install -r $project.FullName
-              }
-            }
-            '.mod' {
-              go version
-              Push-Location $project.DirectoryName
-              go build ./...
-              Pop-Location
-            }
-          }
-
-      - name: Upload extracted source and build output
+      - name: Prepare release artifact
         if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'shadowdesk-release'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          if ($env:BUILD_DIR -and (Test-Path (Join-Path $env:BUILD_DIR 'ShadowDesk.exe'))) {
+            Copy-Item (Join-Path $env:BUILD_DIR 'ShadowDesk.exe') $out
+            Copy-Item (Join-Path $env:BUILD_DIR 'README.md') $out -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $env:BUILD_DIR 'GLPI.md') $out -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $env:BUILD_DIR 'app.manifest') $out -ErrorAction SilentlyContinue
+          }
+          "RELEASE_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload ShadowDesk EXE
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: shadowdesk-2.2.3-build-inspection
-          path: ${{ runner.temp }}/shadowdesk-source
-          if-no-files-found: warn
-          retention-days: 14
+          name: ShadowDesk-2.2.3-Windows-x64
+          path: ${{ runner.temp }}/shadowdesk-release/*
+          if-no-files-found: error
+          retention-days: 30
