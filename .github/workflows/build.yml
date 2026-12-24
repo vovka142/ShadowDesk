@@ -68,5 +68,6 @@ jobs:
 
             Windows build. Includes the application executable, README and GLPI setup guide.
           files: ${{ runner.temp }}/shadowdesk-release/ShadowDesk.exe
+          overwrite_files: true
           draft: false
           prerelease: false
