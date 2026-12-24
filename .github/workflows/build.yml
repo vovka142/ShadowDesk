@@ -3,7 +3,6 @@ name: Build and release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -18,20 +17,56 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build and self-test
-        shell: cmd
-        run: build.cmd
+      - name: Extract source archive
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem uploads -Filter '*.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Source archive not found in uploads/' }
+          $source = Join-Path $env:RUNNER_TEMP 'shadowdesk-source'
+          New-Item -ItemType Directory -Force -Path $source | Out-Null
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $source -Force
+          $buildScript = Get-ChildItem $source -Filter 'build.cmd' -Recurse -File | Select-Object -First 1
+          if (-not $buildScript) { throw 'build.cmd not found in source archive' }
+          "BUILD_DIR=$($buildScript.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Upload executable
+      - name: Build and run tests
+        shell: pwsh
+        run: |
+          Set-Location $env:BUILD_DIR
+          cmd.exe /d /c build.cmd
+          if ($LASTEXITCODE -ne 0) { throw "build.cmd failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path ShadowDesk.exe)) { throw 'ShadowDesk.exe was not created' }
+
+      - name: Prepare release files
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'shadowdesk-release'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item (Join-Path $env:BUILD_DIR 'ShadowDesk.exe') $out
+          Copy-Item 'README.md' $out
+          Copy-Item (Join-Path $env:BUILD_DIR 'GLPI.md') $out
+          Copy-Item (Join-Path $env:BUILD_DIR 'app.manifest') $out
+          "RELEASE_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ShadowDesk
-          path: ShadowDesk.exe
+          name: ShadowDesk-2.2.3-Windows-x64
+          path: ${{ runner.temp }}/shadowdesk-release/*
           if-no-files-found: error
+          retention-days: 30
 
       - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          files: ShadowDesk.exe
-          generate_release_notes: true
+          tag_name: v2.2.3
+          target_commitish: main
+          name: ShadowDesk 2.2.3
+          body: |
+            ShadowDesk 2.2.3
+
+            Windows build. Includes the application executable, README and GLPI setup guide.
+          files: ${{ runner.temp }}/shadowdesk-release/ShadowDesk.exe
+          draft: false
+          prerelease: false
